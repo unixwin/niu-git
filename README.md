@@ -1,8 +1,9 @@
 # niu-git
 
 Native Windows Git without MSYS: the upstream git-for-windows source, rebuilt
-with MSVC + CMake + vcpkg into a MinGit-style layout. `usr\bin\git.exe` is the
-real git binary — no POSIX emulation layer, no bundled bash or perl, no
+with MSVC + CMake + vcpkg into a MinGit-style layout. `usr\bin\git.exe` (in
+wpm/niubash's flat layout, or `mingw64\bin\git.exe` in the standalone zip) is
+the real git binary — no POSIX emulation layer, no bundled bash or perl, no
 launcher or shim hop. Shell-scripted git features (hooks, `git bisect`,
 `git mergetool`, `git submodule`, ...) run through the `sh` found on `PATH`,
 normally the one provided by [niubash](https://github.com/unixwin/niubash).
