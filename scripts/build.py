@@ -298,7 +298,7 @@ def stamp_version():
     print(f"version stamp -> {version}")
 
 
-def configure():
+def configure(testing=False):
     BUILD.mkdir(exist_ok=True)
     # Static zlib/iconv first in the search path (see VCPKG_STATIC_INSTALLED);
     # curl/EXPAT resolve from the dynamic triplet.
@@ -328,7 +328,7 @@ def configure():
         "-UZLIB*", "-UIconv*",
         "-DUSE_VCPKG=OFF",
         "-DSKIP_DASHED_BUILT_INS=ON",
-        "-DBUILD_TESTING=OFF",
+        f"-DBUILD_TESTING={'ON' if testing else 'OFF'}",
         "-DZLIB_USE_STATIC_LIBS=ON",
         f"-DCMAKE_C_FLAGS={repro_flags}",
         f"-DCMAKE_EXE_LINKER_FLAGS=/Brepro",
@@ -340,6 +340,23 @@ def configure():
 
 def build():
     run(["cmake", "--build", BUILD, "--config", "Release"])
+
+
+def build_test_tools():
+    """Add what scripts/test.sh needs on top of a finished product build.
+
+    The product is configured with BUILD_TESTING=OFF, which defines neither
+    test-tool nor the bin-wrappers: every upstream test file then bails out
+    during setup. Reconfigure the same tree with testing on and build only the
+    two helper targets (a full ALL build would also compile upstream's clar
+    unit tests, which nothing here runs). dist/ is not touched.
+    """
+    configure(testing=True)
+    run(["cmake", "--build", BUILD, "--config", "Release",
+         "--target", "test-tool", "test-fake-ssh"])
+    # configure() rewrote GIT-BUILD-OPTIONS, dropping the shim PERL_PATH.
+    link_server_dashed()
+    install_perl_shim()
 
 
 # Server-side dashed forms (git-upload-pack etc.). Upstream Makefile marks
@@ -376,8 +393,10 @@ def install_perl_shim():
     shim_dst = BUILD / "t-perl-shim" / "perl"
     shim_dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(ROOT / "scripts" / "t-perl-shim" / "perl", shim_dst)
+    # LF only: this file is sourced by sh.
     opts.write_text(re.sub(r"PERL_PATH=.*",
-                           f"PERL_PATH='{shim_dst.as_posix()}'", text))
+                           f"PERL_PATH='{shim_dst.as_posix()}'", text),
+                    newline="\n")
     print("installed t-perl-shim, PERL_PATH ->", shim_dst)
 
 
@@ -390,15 +409,31 @@ PERL_SCRIPTS = [
 ]
 
 
+# generate-perl.sh writes PERL_PATH into each script's shebang line. Shipped
+# scripts must carry this, never the test shim's build-directory path (the
+# v2.56.0.3 zips had "#!D:/a/niu-git/niu-git/build/t-perl-shim/perl").
+PRODUCT_PERL_PATH = "/usr/bin/perl"
+
+
 def gen_perl():
     sh = shutil.which("sh")
+    # install_perl_shim() has already pointed GIT-BUILD-OPTIONS at the test
+    # shim, so generate the product scripts from a copy that has not.
+    options = BUILD / "GIT-BUILD-OPTIONS.dist"
+    options.write_text(
+        re.sub(r"PERL_PATH=.*", f"PERL_PATH='{PRODUCT_PERL_PATH}'",
+               (BUILD / "GIT-BUILD-OPTIONS").read_text()),
+        newline="\n")
     for name in PERL_SCRIPTS:
         run([sh, (SRC / "tools/generate-perl.sh").as_posix(),
-             (BUILD / "GIT-BUILD-OPTIONS").as_posix(),
+             options.as_posix(),
              (BUILD / "GIT-VERSION-FILE").as_posix(),
              (BUILD / "GIT-PERL-HEADER").as_posix(),
              (SRC / f"{name}.perl").as_posix(),
              (BUILD / f"{name}.perl").as_posix()])
+    # bin/git-cvsserver is installed from the extension-less build output, which
+    # a rebuild of a shimmed tree regenerates with the shim path.
+    shutil.copy2(BUILD / "git-cvsserver.perl", BUILD / "git-cvsserver")
 
 
 # Root entry launcher: wpm's shim layout forwards "git" to the package root,
@@ -539,9 +574,9 @@ def collect():
     # git resolves the perl-script commands by their dashed, extension-less
     # name (git-send-email), while the CMake install only drops the .perl
     # form. Publishing the dashed copy makes the command exist and explain
-    # itself ("perl: not found") instead of "not a git command", and it starts
-    # working the moment a perl lands on PATH (an optional `wpm install perl`
-    # package is the intended route; nothing perl is bundled).
+    # itself ("perl: not found") instead of "not a git command". Nothing perl
+    # is bundled: git runs these with whatever `perl` is on PATH, and whether
+    # that perl also finds the modules in share/perl5 has not been verified.
     for script in ("git-send-email", "git-svn", "git-cvsimport",
                    "git-cvsexportcommit", "git-cvsserver", "git-archimport"):
         source = DIST / "mingw64" / "libexec" / "git-core" / f"{script}.perl"
@@ -569,6 +604,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--prepare", action="store_true", help="re-download/extract source")
     ap.add_argument("--skip-configure", action="store_true")
+    ap.add_argument("--test-tools", action="store_true",
+                    help="after a build, add test-tool and bin-wrappers for "
+                         "scripts/test.sh")
     ap.add_argument("--entry-only", action="store_true",
                     help="only build the root entry launcher into dist/")
     ap.add_argument("--arch", choices=["x64", "arm64"], default="x64")
@@ -578,6 +616,10 @@ def main():
     if args.entry_only:
         build_entry()
         print("done (entry-only).")
+        return
+    if args.test_tools:
+        build_test_tools()
+        print("done (test-tools).")
         return
     if args.prepare or not SRC.exists():
         prepare()

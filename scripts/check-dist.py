@@ -10,7 +10,10 @@ Fails (exit 1) when:
   3. a shipped binary embeds a build-directory path. __FILE__ (used by
      die()/BUG()) is compiled through /pathmap, so a release must not contain
      strings such as "D:\\repo\\niu-git\\src\\http.c": they leak the build
-     layout to users, differ between machines and break reproducibility.
+     layout to users, differ between machines and break reproducibility;
+  4. a shipped script's shebang names a drive-letter or build-directory
+     interpreter (the perl commands once shipped with the CI runner's
+     test-shim path).
 The static-link check needs dumpbin: pass --require-dumpbin in CI (a missing
 dumpbin then fails the build instead of skipping the check).
 """
@@ -41,6 +44,7 @@ BUILD_PATH_HINTS = ("niu-git", "niugit", "\\repo\\", "/repo/")
 # zlib and iconv are linked statically into git.exe; a dynamic leak shows up
 # as these names in its import table.
 STATIC_ONLY_DLLS = ("zlib1.dll", "iconv-2.dll")
+DRIVE_SHEBANG = re.compile(rb"#!\s*[A-Za-z]:")
 
 
 def find_dumpbin():
@@ -78,6 +82,22 @@ def check_imports(dist, required, failures):
           "(static link OK)")
 
 
+def check_shebangs(dist, failures):
+    for path in sorted(dist.rglob("*")):
+        if not path.is_file():
+            continue
+        with open(path, "rb") as handle:
+            if handle.read(2) != b"#!":
+                continue
+            handle.seek(0)
+            line = handle.readline(1024).rstrip()
+        text = line.decode("latin1")
+        if DRIVE_SHEBANG.match(line) or any(
+                hint in text.lower() for hint in BUILD_PATH_HINTS):
+            failures.append(f"non-portable shebang in "
+                            f"{path.relative_to(dist).as_posix()}: {text}")
+
+
 def main() -> int:
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     required = "--require-dumpbin" in sys.argv[1:]
@@ -112,6 +132,8 @@ def main() -> int:
             for text in hits[:3]:
                 failures.append(f"    {binary}: {text}")
 
+    check_shebangs(dist, failures)
+
     if dist.joinpath("mingw64", "bin", "git.exe").is_file():
         check_imports(dist, required, failures)
 
@@ -120,7 +142,8 @@ def main() -> int:
             print(f"check-dist: {line}", file=sys.stderr)
         return 1
     print(f"check-dist: {dist} OK "
-          f"({len(REQUIRED)} required files, no build-path leakage)")
+          f"({len(REQUIRED)} required files, no build-path leakage, "
+          "portable shebangs)")
     return 0
 
 

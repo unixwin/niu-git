@@ -127,7 +127,14 @@ at an existing copy. Target selection: `NIUGIT_TEST_WRAPPER` /
 
 ## Test
 
-Run upstream `t/` suite against the CMake build (subset: `t0*`, `t1[0-4]*`).
+Run upstream `t/` suite against the CMake build. The product build leaves out
+`test-tool` and the bin-wrappers, so add them first:
+
+```
+python scripts/build.py                # the product build, if not done yet
+python scripts/build.py --test-tools
+```
+
 Must use a real Git Bash — the niubash/WorkBuddy host sets `MSYS_NO_PATHCONV=1`,
 which breaks absolute-path args to the native git.exe (on hosts where the
 Niubash shim replaced `C:\Program Files\Git`, point at any real Git Bash,
@@ -141,7 +148,8 @@ env -u MSYS_NO_PATHCONV -u MSYS2_ARG_CONV_EXCL -u MSYS \
 The first argument accepts bare test names (`scripts/test-globs.txt`, one
 per line when omitted) or wildcards (`"t0*"`). Perl comes from the
 `t-perl-shim` auto-detect: Strawberry if installed, else the Git Bash
-MSYS perl — neither is required for the non-perl tests.
+MSYS perl — neither is required for the non-perl tests. The script exits 1 on
+a test failure, on a file that produced no results, and when nothing ran.
 
 Logs land in `testlog/`; the script prints an ok/notok aggregate. Baseline:
 curated subset 2861 ok / 14 `# TODO known breakage` / 0 hard failures;

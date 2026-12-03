@@ -24,12 +24,24 @@ vcpkg into a MinGit-style `dist/`. `src/` is fetched, never committed.
   binary on a native `windows-11-arm` runner (an x64 machine cannot execute
   arm64 binaries, so arm64 correctness is only provable there).
 
+### Upstream test subset
+
+- `python scripts/build.py --test-tools` after a build, then
+  `scripts/test.sh` under real Git Bash (files: `scripts/test-globs.txt`).
+  The product build has `BUILD_TESTING=OFF`, which defines neither `test-tool`
+  nor the bin-wrappers; for a while CI reported success with `ok=0 notok=0`.
+  `test.sh` therefore fails when nothing ran or a file produced no result.
+
 ### Build invariants (enforced by `scripts/check-dist.py`, run it locally too)
 
 - `git.exe` imports **no** `zlib1.dll`/`iconv-2.dll` (static zlib/iconv). The
   runtime DLL closure is derived from the import tables, never hardcoded: a
   hardcoded pair shipped a release without `libexpat.dll` and `git http-push`
   could not start on any machine.
+- Shipped scripts carry a **portable shebang** (`#!/usr/bin/perl`, never the
+  build's `t-perl-shim`): the v2.56.0.3 zips shipped
+  `#!D:/a/niu-git/.../t-perl-shim/perl` because the perl commands were
+  generated after the shim had rewritten `PERL_PATH`.
 - Binaries carry **no build-directory paths**: `configure()` passes
   `/experimental:deterministic /pathmap:<src root>=src /Brepro` so `__FILE__`
   becomes `src\...` and the PE timestamp is a content checksum. Without it the

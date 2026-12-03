@@ -5,6 +5,10 @@
 #
 #   "/c/Program Files/Git/bin/bash.exe" scripts/test.sh [glob]
 #
+# after `python scripts/build.py` and `python scripts/build.py --test-tools`.
+# Exits 1 when no test ran, when a selected file produced no results, or when
+# a test failed (upstream's "# TODO known breakage" lines do not count).
+#
 # (The WorkBuddy/CodeBuddy host sets MSYS_NO_PATHCONV=1 and
 # MSYS2_ARG_CONV_EXCL=* globally, which breaks absolute-path args to the
 # native git.exe; we unset them below — plain env vars, so unset
@@ -50,11 +54,19 @@ fi
 unset BASH_ENV
 unset -f rm rmdir unlink 2>/dev/null
 
-export PATH="/d/vcpkg/installed/x64-windows/bin:$PATH"
+VCPKG_BIN=$(cygpath -u "${NIUGIT_VCPKG_ROOT:-D:/vcpkg}")/installed/x64-windows/bin
+export PATH="$VCPKG_BIN:$PATH"
 export TEST_DIRECTORY="$ROOT/src/t"
 export GIT_BUILD_DIR="$ROOT/build"
 export TESTLOG="$ROOT/testlog"
 mkdir -p "$TESTLOG"
+# Logs of an earlier run must not be counted as results of this one.
+rm -f "$TESTLOG"/*.log
+
+if [ ! -x "$GIT_BUILD_DIR/t/helper/test-tool.exe" ]; then
+    echo "error: test-tool is not built; run: python scripts/build.py --test-tools" >&2
+    exit 1
+fi
 
 cd "$ROOT/src/t" || exit 1
 # Build the explicit test list: expand each glob in src/t, keep only real
@@ -77,16 +89,48 @@ for g in $GLOB; do
     set -f
 done
 set +f
+if [ -z "$TESTS" ]; then
+    echo "error: no test file matches: $GLOB" >&2
+    exit 1
+fi
+# A failing file makes xargs exit non-zero; the logs below are the verdict.
 printf '%s\n' $TESTS | xargs -P "$JOBS" -I{} sh -c 'exec sh "$1" > "$TESTLOG/$1.log" 2>&1' _ {}
 
 echo "== aggregate =="
-total_ok=0; total_notok=0; failed_files=""
-for f in "$TESTLOG"/*.log; do
+total_ok=0; total_notok=0; failed_files=""; empty_files=""
+for t in $TESTS; do
+    f="$TESTLOG/$t.log"
     ok=$(grep -c '^ok ' "$f" || true)
-    notok=$(grep -c '^not ok ' "$f" || true)
+    notok=$(grep '^not ok ' "$f" | grep -vc '# TODO' || true)
     total_ok=$((total_ok + ok)); total_notok=$((total_notok + notok))
-    if [ "$notok" -gt 0 ]; then failed_files="$failed_files $(basename "$f")"; fi
+    if [ "$notok" -gt 0 ]; then failed_files="$failed_files $t"; fi
+    # No result line at all means the file bailed out during setup, unless it
+    # declared itself skipped.
+    if ! grep -Eq '^(ok |not ok |1\.\.0 # SKIP)' "$f"; then
+        empty_files="$empty_files $t"
+    fi
 done
 echo "ok=$total_ok notok=$total_notok"
-[ -n "$failed_files" ] && echo "files with failures:$failed_files"
-exit 0
+
+status=0
+if [ -n "$failed_files" ]; then
+    echo "files with failures:$failed_files"
+    for t in $failed_files; do
+        echo "-- $t"
+        grep '^not ok ' "$TESTLOG/$t.log" | grep -v '# TODO'
+    done
+    status=1
+fi
+if [ -n "$empty_files" ]; then
+    echo "files that produced no results:$empty_files"
+    for t in $empty_files; do
+        echo "-- $t"
+        tail -n 15 "$TESTLOG/$t.log"
+    done
+    status=1
+fi
+if [ $((total_ok + total_notok)) -eq 0 ]; then
+    echo "error: zero tests ran" >&2
+    status=1
+fi
+exit $status
