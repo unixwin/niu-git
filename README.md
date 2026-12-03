@@ -142,9 +142,10 @@ and never committed. The current patch series in `patches/` is:
 ## Build
 
 CI is the builder of record. `.github/workflows/build-niugit.yml` builds x64
-and ARM64 side by side, verifies the runtime layout, runs the upstream test
-subset on x64, packages both architectures, and smoke-tests ARM64 on a native
-ARM64 runner.
+and ARM64 side by side, verifies the runtime layout, runs the launcher
+differential suite on x64, packages both architectures, and smoke-tests ARM64
+on a native ARM64 runner. It also has an upstream test step, which currently
+runs no tests (see [Test](#test)).
 
 For a local build you need Windows, Python, CMake, MSVC, vcpkg, and both `git`
 and a POSIX `sh` on `PATH`. Set `NIUGIT_VCPKG_ROOT` when vcpkg is not at
@@ -177,10 +178,16 @@ env -u MSYS_NO_PATHCONV -u MSYS2_ARG_CONV_EXCL -u MSYS \
 
 With no argument the list in `scripts/test-globs.txt` is run; a first argument
 such as `"t0*"` selects bare test names or wildcards instead. Logs land in
-`testlog/`. The script reports failures in its final aggregate but still exits
-0, so read that summary. Recorded curated-subset baseline:
-2861 ok / 14 `# TODO known breakage` / 0 hard failures, with `t0001-init` at
-102/103 (only the `includeIf.onbranch` re-init edge case fails).
+`testlog/`.
+
+`scripts/build.py` configures with `-DBUILD_TESTING=OFF`, so it does not build
+upstream's `test-tool` helper. Without it every test file bails out with
+`You need to build test-tool` and the script reports `ok=0 notok=0`. It also
+exits 0 whatever happens, so the CI test step is green without testing
+anything: read the logs, not the exit code.
+
+Last recorded curated-subset baseline, from the 2.55.0 series: 2861 ok / 14
+`# TODO known breakage` / 0 hard failures, with `t0001-init` at 102/103 (only the `includeIf.onbranch` re-init edge case fails).
 
 The launcher differential suite is retained even though the flat layout no
 longer ships a root launcher. Run it after a full build:
