@@ -4,7 +4,7 @@ Native Windows Git without MSYS: the upstream git-for-windows source, rebuilt
 with MSVC + CMake + vcpkg into a MinGit-style layout. `usr\bin\git.exe` (in
 wpm/niubash's flat layout, or `mingw64\bin\git.exe` in the standalone zip) is
 the real git binary — no POSIX emulation layer, no bundled bash or perl, no
-launcher or shim hop. Shell-scripted git features (hooks, `git bisect`,
+launcher or shim hop. Shell-scripted git features (hooks, `git filter-branch`,
 `git mergetool`, `git submodule`, ...) run through the `sh` found on `PATH`,
 normally the one provided by [niubash](https://github.com/unixwin/niubash).
 
@@ -52,8 +52,9 @@ archive uses the MinGit-style layout: `mingw64/bin`, `mingw64/libexec`, and
 - zlib and iconv are linked statically, so `git.exe` does not depend on
   `zlib1.dll` or `iconv-2.dll`.
 - No MSYS2 runtime, bash, perl, Tcl/Tk, git-gui, or gitk.
-- Perl-backed commands (`git send-email`, `git svn`, `git cvsimport`, ...) are
-  absent rather than failing later at runtime.
+- Perl-backed commands (`git send-email`, `git svn`, `git cvsimport`, ...) do
+  not work: their scripts are present in `libexec/git-core`, but running one
+  fails with `appears to be a git command, but we were not able to execute it`.
 - `git grep -P` is not enabled; use WinuxCmd's `grep -P` when PCRE2 is needed.
 
 ## Compared with Git Bash
@@ -145,13 +146,14 @@ and ARM64 side by side, verifies the runtime layout, runs the upstream test
 subset on x64, packages both architectures, and smoke-tests ARM64 on a native
 ARM64 runner.
 
-For a local build you need Windows, Python, CMake, MSVC, and vcpkg. Set
-`NIUGIT_VCPKG_ROOT` when vcpkg is not at `D:/vcpkg`; each architecture uses
-the `<arch>-windows` and `<arch>-windows-static-md` triplets.
+For a local build you need Windows, Python, CMake, MSVC, vcpkg, and both `git`
+and a POSIX `sh` on `PATH`. Set `NIUGIT_VCPKG_ROOT` when vcpkg is not at
+`D:/vcpkg`; each architecture uses the `<arch>-windows` and
+`<arch>-windows-static-md` triplets.
 
 ```sh
-python scripts/build.py --prepare     # fetch and patch the pinned upstream tarball
-python scripts/build.py               # x64: configure, build, collect into dist/
+python scripts/build.py               # x64: fetch (if needed), patch, build into dist/
+python scripts/build.py --prepare     # same, after re-extracting a fresh source tree
 python scripts/build.py --arch arm64  # ARM64: collect into dist-arm64/
 python scripts/check-dist.py dist --require-dumpbin
 python scripts/check-dist.py dist-arm64 --require-dumpbin
@@ -164,21 +166,24 @@ that do not materialize `links.json` should consume the compat archive.
 
 ## Test
 
-Run the curated upstream `t/` subset against the CMake build with a real Git
-Bash (the suite still needs its MSYS perl and POSIX test harness):
+After a build, run the curated upstream `t/` subset against it with a real Git
+Bash. The suite needs that POSIX harness plus a perl (Strawberry if installed,
+otherwise Git Bash's MSYS perl):
 
 ```sh
 env -u MSYS_NO_PATHCONV -u MSYS2_ARG_CONV_EXCL -u MSYS \
-  "/c/Program Files/Git/bin/bash.exe" scripts/test.sh "t0*"
+  "/c/Program Files/Git/bin/bash.exe" scripts/test.sh
 ```
 
-The first argument accepts bare test names or wildcards; when omitted,
-`scripts/test-globs.txt` is used. Logs land in `testlog/`. Current baseline:
+With no argument the list in `scripts/test-globs.txt` is run; a first argument
+such as `"t0*"` selects bare test names or wildcards instead. Logs land in
+`testlog/`. The script reports failures in its final aggregate but still exits
+0, so read that summary. Recorded curated-subset baseline:
 2861 ok / 14 `# TODO known breakage` / 0 hard failures, with `t0001-init` at
 102/103 (only the `includeIf.onbranch` re-init edge case fails).
 
 The launcher differential suite is retained even though the flat layout no
-longer ships a root launcher:
+longer ships a root launcher. Run it after a full build:
 
 ```sh
 python scripts/build.py --entry-only
