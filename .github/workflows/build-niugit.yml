@@ -54,7 +54,7 @@ jobs:
           if (-not $match) { throw "GIT_TAG not found in scripts/build.py" }
           $tag = $match.Matches.Groups[1].Value
           # Release assets keep the historical name shape:
-          # niu-git-<upstream version>-<arch>.zip (see README, WPM package).
+          # niu-git-<upstream version>-<arch>.zip (see AGENTS.md, Upstream baseline).
           $version = $tag -replace '^v', ''
           "tag=$tag" >> $env:GITHUB_OUTPUT
           "version=$version" >> $env:GITHUB_OUTPUT
