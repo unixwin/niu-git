@@ -1,0 +1,225 @@
+From: niu-git
+Subject: [PATCH] terminal: use verified console handles for native prompts
+
+niu-git ships without a POSIX tty. An arbitrary bash on PATH cannot
+guarantee that /dev/tty denotes a terminal, and opening a device through
+fopen("w") permits file creation. For unixwin/niu-git#27 keep askpass
+and credential helpers intact, then require an attached Windows console.
+Use OPEN_EXISTING, validate both modes and perform console-only I/O.
+A pipe-only terminal without a console now needs a helper or askpass.
+
+diff --git a/compat/terminal.c b/compat/terminal.c
+index 882b027..e560a46 100644
+--- a/compat/terminal.c
++++ b/compat/terminal.c
+@@ -246,10 +246,6 @@ static int getchar_with_timeout(int timeout)
+ 
+ #elif defined(GIT_WINDOWS_NATIVE)
+ 
+-#define INPUT_PATH "CONIN$"
+-#define OUTPUT_PATH "CONOUT$"
+-#define FORCE_TEXT "t"
+-
+ static int use_stty = 1;
+ static struct string_list stty_restore = STRING_LIST_INIT_DUP;
+ static HANDLE hconin = INVALID_HANDLE_VALUE;
+@@ -279,8 +275,7 @@ void restore_term(void)
+ 
+ 	SetConsoleMode(hconin, cmode_in);
+ 	CloseHandle(hconin);
+-	if (cmode_out) {
+-		assert(hconout != INVALID_HANDLE_VALUE);
++	if (hconout != INVALID_HANDLE_VALUE) {
+ 		SetConsoleMode(hconout, cmode_out);
+ 		CloseHandle(hconout);
+ 	}
+@@ -290,23 +285,29 @@ void restore_term(void)
+ 
+ int save_term(enum save_term_flags flags)
+ {
+-	hconin = CreateFileA("CONIN$", GENERIC_READ | GENERIC_WRITE,
+-	    FILE_SHARE_READ, NULL, OPEN_EXISTING,
++	hconin = CreateFileW(L"CONIN$", GENERIC_READ | GENERIC_WRITE,
++	    FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
+ 	    FILE_ATTRIBUTE_NORMAL, NULL);
+ 	if (hconin == INVALID_HANDLE_VALUE)
+ 		return -1;
+ 
++	if (!GetConsoleMode(hconin, &cmode_in))
++		goto error;
++
+ 	if (flags & SAVE_TERM_DUPLEX) {
+-		hconout = CreateFileA("CONOUT$", GENERIC_READ | GENERIC_WRITE,
+-			FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
++		hconout = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE,
++			FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
+ 			FILE_ATTRIBUTE_NORMAL, NULL);
+ 		if (hconout == INVALID_HANDLE_VALUE)
+ 			goto error;
+ 
+-		GetConsoleMode(hconout, &cmode_out);
++		if (!GetConsoleMode(hconout, &cmode_out)) {
++			CloseHandle(hconout);
++			hconout = INVALID_HANDLE_VALUE;
++			goto error;
++		}
+ 	}
+ 
+-	GetConsoleMode(hconin, &cmode_in);
+ 	use_stty = 0;
+ 	sigchain_push_common(restore_term_on_signal);
+ 	return 0;
+@@ -366,11 +367,6 @@ static int disable_bits(enum save_term_flags flags, DWORD bits)
+ 	return 0;
+ }
+ 
+-static int disable_echo(enum save_term_flags flags)
+-{
+-	return disable_bits(flags, ENABLE_ECHO_INPUT);
+-}
+-
+ static int enable_non_canonical(enum save_term_flags flags)
+ {
+ 	return disable_bits(flags,
+@@ -418,81 +414,76 @@ static int getchar_with_timeout(int timeout)
+ 	return getchar();
+ }
+ 
+-static char *shell_prompt(const char *prompt, int echo)
++char *git_terminal_prompt(const char *prompt, int echo)
+ {
+-	const char *read_input[] = {
+-		/* Note: call 'bash' explicitly, as 'read -s' is bash-specific */
+-		"bash", "-c", echo ?
+-		"cat >/dev/tty && read -r line </dev/tty && echo \"$line\"" :
+-		"cat >/dev/tty && read -r -s line </dev/tty && echo \"$line\" && echo >/dev/tty",
+-		NULL
+-	};
+-	struct child_process child = CHILD_PROCESS_INIT;
+-	static struct strbuf buffer = STRBUF_INIT;
+-	int prompt_len = strlen(prompt), len = -1, code;
+-
+-	strvec_pushv(&child.args, read_input);
+-	child.in = -1;
+-	child.out = -1;
+-	child.silent_exec_failure = 1;
+-
+-	if (start_command(&child))
++	static struct strbuf buf = STRBUF_INIT;
++	wchar_t *wide_prompt, *line = NULL;
++	size_t size = strlen(prompt) + 1, alloc = 0, used = 0;
++	DWORD count, mode;
++	int len;
++	char *result = NULL;
++
++	/* niu-git has no POSIX tty. Never redirect a prompt through PATH. */
++	if (save_term(SAVE_TERM_DUPLEX) < 0) {
++		errno = ENOTTY;
+ 		return NULL;
+-
+-	if (write_in_full(child.in, prompt, prompt_len) != prompt_len) {
+-		error("could not write to prompt script");
+-		close(child.in);
+-		goto ret;
+ 	}
+-	close(child.in);
+-
+-	strbuf_reset(&buffer);
+-	len = strbuf_read(&buffer, child.out, 1024);
+-	if (len < 0) {
+-		error("could not read from prompt script");
+-		goto ret;
+-	}
+-
+-	strbuf_strip_suffix(&buffer, "\n");
+-	strbuf_strip_suffix(&buffer, "\r");
+ 
+-ret:
+-	close(child.out);
+-	code = finish_command(&child);
+-	if (code) {
+-		error("failed to execute prompt script (exit code %d)", code);
+-		return NULL;
+-	}
++	ALLOC_ARRAY(wide_prompt, size);
++	len = xutftowcs(wide_prompt, prompt, size);
++	mode = cmode_in | ENABLE_LINE_INPUT | ENABLE_PROCESSED_INPUT;
++	if (!echo)
++		mode &= ~ENABLE_ECHO_INPUT;
++	if (len < 0 || !SetConsoleMode(hconin, mode) ||
++	    !WriteConsoleW(hconout, wide_prompt, len, &count, NULL) ||
++	    count != (DWORD)len)
++		goto out;
+ 
+-	return len < 0 ? NULL : buffer.buf;
++	/* Convert the whole line so a read boundary cannot split a surrogate pair. */
++	do {
++		ALLOC_GROW(line, st_add(used, 257), alloc);
++		if (!ReadConsoleW(hconin, line + used, 256, &count, NULL) || !count)
++			goto out;
++		used += count;
++	} while (line[used - 1] != L'\n');
++	line[used] = 0;
++	if (!echo)
++		WriteConsoleW(hconout, L"\r\n", 2, &count, NULL);
++
++	strbuf_reset(&buf);
++	strbuf_grow(&buf, st_mult(used, 3));
++	len = xwcstoutf(buf.buf, line, buf.alloc);
++	if (len < 0)
++		goto out;
++	strbuf_setlen(&buf, len);
++	strbuf_strip_suffix(&buf, "\n");
++	strbuf_strip_suffix(&buf, "\r");
++	result = buf.buf;
++out:
++	restore_term();
++	free(wide_prompt);
++	if (line)
++		SecureZeroMemory(line, used * sizeof(*line));
++	free(line);
++	if (!result)
++		errno = EIO;
++	return result;
+ }
+ 
+ #endif
+ 
+-#ifndef FORCE_TEXT
+-#define FORCE_TEXT
+-#endif
+-
++#ifdef HAVE_DEV_TTY
+ char *git_terminal_prompt(const char *prompt, int echo)
+ {
+ 	static struct strbuf buf = STRBUF_INIT;
+ 	int r;
+ 	FILE *input_fh, *output_fh;
+ 
+-#ifdef GIT_WINDOWS_NATIVE
+-
+-	/* try shell_prompt first, fall back to CONIN/OUT if bash is missing */
+-	char *result = shell_prompt(prompt, echo);
+-	if (result)
+-		return result;
+-
+-#endif
+-
+-	input_fh = fopen(INPUT_PATH, "r" FORCE_TEXT);
++	input_fh = fopen(INPUT_PATH, "r");
+ 	if (!input_fh)
+ 		return NULL;
+ 
+-	output_fh = fopen(OUTPUT_PATH, "w" FORCE_TEXT);
++	output_fh = fopen(OUTPUT_PATH, "w");
+ 	if (!output_fh) {
+ 		fclose(input_fh);
+ 		return NULL;
+@@ -521,6 +512,7 @@ char *git_terminal_prompt(const char *prompt, int echo)
+ 		return NULL;
+ 	return buf.buf;
+ }
++#endif
+ 
+ /*
+  * The `is_known_escape_sequence()` function returns 1 if the passed string
