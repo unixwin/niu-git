@@ -358,6 +358,10 @@ def main(only=None):
     failures = 0
     total = 0
     try:
+        if not only or only in "console-prompt":
+            total += 1
+            prompt_test = os.path.join(REPO, "scripts", "test-console-prompt.py")
+            subprocess.run([sys.executable, prompt_test, real], check=True)
         for c in CASES:
             if only and only not in c.name:
                 continue
